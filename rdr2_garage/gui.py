@@ -71,6 +71,8 @@ class App(tk.Tk):
         self.max_step = 0
         self._job_lock = threading.Lock()
         self._job_running = False
+        self._dirty = False
+        self._loading_form = False
         self._build()
         self.goto(0)
 
@@ -235,6 +237,7 @@ class App(tk.Tk):
         tk.Label(form, text="Cash ($)", font=("Segoe UI", 10, "bold"), bg="#f4efe3", fg=TEXT).grid(
             row=0, column=0, sticky="w", pady=4)
         self.var_cash = tk.StringVar()
+        self.var_cash.trace_add('write', lambda *_: self._mark_dirty())
         self.ent_cash = ttk.Entry(form, textvariable=self.var_cash, width=24)
         self.ent_cash.grid(row=0, column=1, sticky="w", padx=8)
         self.lbl_cash_note = tk.Label(form, text="", font=("Segoe UI", 8), bg="#f4efe3", fg=MUTED)
@@ -243,6 +246,7 @@ class App(tk.Tk):
         tk.Label(form, text="Honor", font=("Segoe UI", 10, "bold"), bg="#f4efe3", fg=TEXT).grid(
             row=1, column=0, sticky="w", pady=4)
         self.var_honor = tk.StringVar()
+        self.var_honor.trace_add('write', lambda *_: self._mark_dirty())
         self.ent_honor = ttk.Entry(form, textvariable=self.var_honor, width=24)
         self.ent_honor.grid(row=1, column=1, sticky="w", padx=8)
         self.lbl_honor_note = tk.Label(form, text="", font=("Segoe UI", 8), bg="#f4efe3", fg=MUTED)
@@ -387,6 +391,9 @@ class App(tk.Tk):
         if self.work_enc is None or not self.work_enc.is_file():
             messagebox.showinfo("RDR2 Save Garage", "Press 'Apply edits' in Step 3 first - it builds the encrypted file to upload.")
             return
+        if self._dirty:
+            if not messagebox.askyesno("RDR2 Save Garage", "You changed values after the last Apply. Upload the last applied file anyway?\n\nChoose No to go back and press Apply edits."):
+                return
         self.goto(3)
 
     # ---- background jobs -------------------------------------------------
@@ -544,6 +551,12 @@ class App(tk.Tk):
                 self.selected = only
         self.bg("Download cloud saves", work, done)
 
+    def _mark_dirty(self):
+        if not self._loading_form:
+            self._dirty = True
+            if getattr(self, 'lbl_s3_status', None) is not None and self.work_enc and self.work_enc.is_file():
+                self.lbl_s3_status.configure(text="Values changed - press Apply edits to rebuild the upload file.")
+
     def on_pick_save(self, _event=None):
         sel = self.tree.selection()
         if not sel:
@@ -555,6 +568,10 @@ class App(tk.Tk):
         if rec is None:
             self.lbl_pick.configure(text="%s is not downloaded yet - press 'Download saves from Xbox'." % fn)
             return
+        if fn != self.selected:
+            self.work_dec = None
+            self.work_enc = None
+            self.identity = None
         self.selected = fn
         ident = rec.get("identity") or {}
         self.lbl_pick.configure(text="Selected: %s  \u2014  %s  \u2014  honor %s, cash %s, %d completed mission(s)" % (
@@ -576,6 +593,14 @@ class App(tk.Tk):
     def load_edit_form(self):
         if not self.selected or self.selected not in self.saves:
             return
+        self._loading_form = True
+        self._dirty = False
+        try:
+            self._load_edit_form_inner()
+        finally:
+            self._loading_form = False
+
+    def _load_edit_form_inner(self):
         rec = self.saves[self.selected]
         try:
             payload, _enc = self.selected_payload()
@@ -584,8 +609,6 @@ class App(tk.Tk):
             self.log("cannot read save fields: %s" % exc)
             return
         self.identity = ident
-        self.work_dec = None
-        self.work_enc = None
         self.lbl_s3_save.configure(text=ident.get("label") or "Unknown save")
         self.lbl_s3_sub.configure(text="%s  \u00b7  %d completed mission(s)  \u00b7  checksums %s" % (
             self.selected, ident.get("missions", 0),
@@ -621,7 +644,11 @@ class App(tk.Tk):
                 code, "%s \u2014 %s" % (chapter, m["title"]), medal))
             self.mission_rows[code] = {"hash": savegame.joaat(code), "medal": medal,
                                        "title": m["title"]}
-        self.lbl_s3_status.configure(text="No changes applied yet.")
+        if self.work_enc and self.work_enc.is_file():
+            self.lbl_s3_status.configure(text="Encrypted atom ready: %s  (%d bytes). Go to Step 4 to upload." % (
+                self.work_enc.name, self.work_enc.stat().st_size))
+        else:
+            self.lbl_s3_status.configure(text="No changes applied yet.")
 
     @staticmethod
     def honor_rank(honor: int) -> int:
@@ -665,6 +692,8 @@ class App(tk.Tk):
         code = sel[0]
         medal = self.var_medal.get()
         values = list(self.mtree.item(code, "values"))
+        if values[2] != medal:
+            self._dirty = True
         values[2] = medal
         self.mtree.item(code, values=values)
         self.lbl_s3_status.configure(text="%s set to %s - press Apply edits" % (code, medal))
@@ -701,7 +730,8 @@ class App(tk.Tk):
             if cur != row["medal"]:
                 medals.append("%s=%s" % (code, cur))
         if cash is None and honor is None and not medals:
-            self.lbl_s3_status.configure(text="No changes to apply.")
+            self.lbl_s3_status.configure(text="No changes to apply." + (
+            " (previously applied edit is still ready to upload)" if self.work_enc and self.work_enc.is_file() else ""))
             return
         s = self.session
 
