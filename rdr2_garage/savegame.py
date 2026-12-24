@@ -447,6 +447,17 @@ class Save:
         if value < 0 and level > _be32s(self.body, lo_off):
             _put_be32s(self.body, lo_off, level)
 
+    def max_honor(self) -> int:
+        """Unlock the wide honor range and set honor to its +320 maximum."""
+        layout = self._honor_layout()
+        if layout is None:
+            raise SaveDataError('honor was not found in this save')
+        feat = layout[3]
+        if feat is not None:
+            _put_be32(self.body, feat, _be32(self.body, feat) | (1 << self.WIDE_RANGE_FEATURE))
+        self.set_honor(320)
+        return 320
+
     # ---- missions (CODE, struct 0x03A83D72) -----------------------------
     MISSION_STRUCT = 0x03A83D72
     MISSION_NAME = 0xE6E17F14
@@ -471,6 +482,167 @@ class Save:
         if medal not in (2, 3, 4, 5):
             raise SaveDataError('medal must be 2 (none), 3 bronze, 4 silver, 5 gold')
         _put_be32(self.body, mission['medal_offset'], medal)
+
+    # ---- player attributes (Rank / POINTS stats + playerRPGData) --------
+    RPG_XP_STRUCT = 0x18D8E817
+    RPG_XP_FIELDS = (('health', 0x5F2823EC), ('stamina', 0xB0D8474B),
+                     ('dead_eye', 0x5167083A))
+    RPG_CORE_STRUCT = 0xC3364EDC
+    RPG_CORE_SLOTS = (('health', 0xA7808543), ('stamina', 0xD247DAD1),
+                      ('dead_eye', 0x534D5CDE))
+    RPG_CORE_VALUE = 0xF9D91A81
+
+    def _rpg_pso_index(self) -> int:
+        for idx, sec in enumerate(self.sections):
+            if sec.name == 'CODE':
+                continue
+            try:
+                pso = self.pso(idx)
+                if pso.locate(Pso.TYPE_INT, self.RPG_STRUCT, self.HONOR_FIELD) is not None:
+                    return idx
+            except SaveDataError:
+                continue
+        raise SaveDataError('playerRPGData was not found in this save')
+
+    def max_player_attributes(self, rank: int = 8, points: int = 999999,
+                             core: int = 100) -> dict:
+        """Set Health/Stamina/Dead Eye rank+points and fill their cores."""
+        stat_subs = {'health': joaat('HEALTH'), 'stamina': joaat('STAMINA'),
+                     'dead_eye': joaat('SPECIAL_ABILITY')}
+        rank_key = joaat('RANK')
+        points_key = joaat('POINTS')
+        out = {}
+        for name, sub in stat_subs.items():
+            ro = self.stat_offset(rank_key, sub)
+            po = self.stat_offset(points_key, sub)
+            if ro is None or po is None:
+                raise SaveDataError('attribute stat %s missing' % name)
+            _put_be32s(self.body, ro, rank)
+            _put_be32s(self.body, po, points)
+            out[name] = {'rank': rank, 'points': points, 'core': core}
+        idx = self._rpg_pso_index()
+        pso = self.pso(idx)
+        for name, field in self.RPG_XP_FIELDS:
+            off = pso.locate(Pso.TYPE_FLOAT, self.RPG_STRUCT, self.RPG_XP_STRUCT, field)
+            if off is None:
+                raise SaveDataError('attribute XP field %s missing' % name)
+            struct.pack_into('>f', self.body, off, float(points))
+        for name, field in self.RPG_CORE_SLOTS:
+            off = pso.locate(Pso.TYPE_FLOAT, self.RPG_STRUCT, self.RPG_CORE_STRUCT,
+                             field, self.RPG_CORE_VALUE)
+            if off is None:
+                raise SaveDataError('attribute core %s missing' % name)
+            struct.pack_into('>f', self.body, off, float(core))
+        # live dead-eye meter and current player cores
+        off = pso.locate(Pso.TYPE_FLOAT, self.RPG_STRUCT, 0xAC9B10ED)
+        if off is not None:
+            struct.pack_into('>f', self.body, off, float(core))
+        return out
+
+    # ---- horses (savedGlobals root struct: slot array + bonding + cores) --
+    HORSE_ROOT = 0x41D6F894
+    HORSE_ROOT_FIELD = 0x454E4C92
+    HORSE_SLOTS = 0x41D6F8A3
+    HORSE_SLOT_STRUCT = 0x41D6F8A4
+    HORSE_SLOT_FIELDS = (0x823E6C75, 0x15F493E3, 0x26A1353C, 0x385F58B8,
+                         0xCD1C8234, 0xDCD721A9, 0xF1FA4BEF)
+    HORSE_MODEL_FIELD = 0xFB7F9098
+    HORSE_BONDING_STRUCT = 0x41D6F8AD
+    HORSE_BOND_LEVEL_FIELD = 0x8F4F7906
+    HORSE_BOND_XP_FIELD = 0x0ACE23DE
+    HORSE_CORES_STRUCT = 0x41D6F8AF
+    HORSE_CORE_SLOTS = (0x17F353B7, 0x1680D0DE)
+    HORSE_CORE_STRUCT = 0x41D6F8B0
+    HORSE_CORE_VALUE_FIELD = 0xC7B74C5A
+    HORSE_CORE_BUFFER_FIELDS = (0x8E3F4DF6, 0x927B183E)
+
+    def horses(self) -> List[dict]:
+        """Saved horse slots (up to 7), with model, bonding and core values."""
+        for idx, sec in enumerate(self.sections):
+            if sec.name == 'CODE':
+                continue
+            pso = self.pso(idx)
+            roots = pso.instances(self.HORSE_ROOT)
+            if not roots:
+                continue
+            root = roots[0]
+            a2 = root + pso.field_offset(self.HORSE_ROOT, self.HORSE_ROOT_FIELD)
+            stable = _be32s(self.body, a2 + pso.field_offset(
+                0x41D6F8A2, 0xC3033509))
+            a3 = a2 + pso.field_offset(0x41D6F8A2, 0xC6BF8E88)
+            out = []
+            for i, f in enumerate(self.HORSE_SLOT_FIELDS):
+                base = a3 + pso.field_offset(self.HORSE_SLOTS, f)
+                model = _be32(self.body, base + pso.field_offset(
+                    self.HORSE_SLOT_STRUCT, self.HORSE_MODEL_FIELD))
+                bond_base = base + pso.field_offset(
+                    self.HORSE_SLOT_STRUCT, 0xC6E18C52)
+                level = _be32s(self.body, bond_base + pso.field_offset(
+                    self.HORSE_BONDING_STRUCT, self.HORSE_BOND_LEVEL_FIELD))
+                xp = struct.unpack_from('>f', self.body, bond_base + pso.field_offset(
+                    self.HORSE_BONDING_STRUCT, self.HORSE_BOND_XP_FIELD))[0]
+                cores_base = base + pso.field_offset(
+                    self.HORSE_SLOT_STRUCT, 0x081336B0)
+                cores = []
+                for cf in self.HORSE_CORE_SLOTS:
+                    cbase = cores_base + pso.field_offset(self.HORSE_CORES_STRUCT, cf)
+                    val = _be32s(self.body, cbase + pso.field_offset(
+                        self.HORSE_CORE_STRUCT, self.HORSE_CORE_VALUE_FIELD))
+                    buf = struct.unpack_from('>f', self.body, cbase + pso.field_offset(
+                        self.HORSE_CORE_STRUCT, self.HORSE_CORE_BUFFER_FIELDS[0]))[0]
+                    cores.append({'value': val, 'buffer': round(buf, 3)})
+                out.append({'slot': i, 'occupied': model != 0, 'model': model,
+                            'active': i == stable, 'bond_level': level,
+                            'bond_xp': round(xp, 2), 'cores': cores})
+            return out
+        raise SaveDataError('horse data was not found in this save')
+
+    def max_horse(self, bond_level: int = 4, bond_xp: float = 2000.0,
+                  core: int = 100) -> dict:
+        """Fill every occupied horse slot: bonding max, cores full."""
+        for idx, sec in enumerate(self.sections):
+            if sec.name == 'CODE':
+                continue
+            pso = self.pso(idx)
+            roots = pso.instances(self.HORSE_ROOT)
+            if not roots:
+                continue
+            root = roots[0]
+            a2 = root + pso.field_offset(self.HORSE_ROOT, self.HORSE_ROOT_FIELD)
+            stable = _be32s(self.body, a2 + pso.field_offset(
+                0x41D6F8A2, 0xC3033509))
+            a3 = a2 + pso.field_offset(0x41D6F8A2, 0xC6BF8E88)
+            done = []
+            for i, f in enumerate(self.HORSE_SLOT_FIELDS):
+                base = a3 + pso.field_offset(self.HORSE_SLOTS, f)
+                model = _be32(self.body, base + pso.field_offset(
+                    self.HORSE_SLOT_STRUCT, self.HORSE_MODEL_FIELD))
+                if model == 0:
+                    continue
+                bond_base = base + pso.field_offset(
+                    self.HORSE_SLOT_STRUCT, 0xC6E18C52)
+                _put_be32s(self.body, bond_base + pso.field_offset(
+                    self.HORSE_BONDING_STRUCT, self.HORSE_BOND_LEVEL_FIELD), bond_level)
+                struct.pack_into('>f', self.body, bond_base + pso.field_offset(
+                    self.HORSE_BONDING_STRUCT, self.HORSE_BOND_XP_FIELD), float(bond_xp))
+                cores_base = base + pso.field_offset(
+                    self.HORSE_SLOT_STRUCT, 0x081336B0)
+                for cf in self.HORSE_CORE_SLOTS:
+                    cbase = cores_base + pso.field_offset(self.HORSE_CORES_STRUCT, cf)
+                    _put_be32s(self.body, cbase + pso.field_offset(
+                        self.HORSE_CORE_STRUCT, self.HORSE_CORE_VALUE_FIELD), core)
+                    for bf in self.HORSE_CORE_BUFFER_FIELDS:
+                        struct.pack_into('>f', self.body, cbase + pso.field_offset(
+                            self.HORSE_CORE_STRUCT, bf), 0.0)
+                done.append({'slot': i, 'model': '%08X' % model,
+                             'active': i == stable, 'bond_level': bond_level,
+                             'bond_xp': bond_xp, 'cores': core})
+            # highest bond level reached + sprint bonding bonus unlocked
+            if root + (1095 + 3141) * 8 <= len(self.body):
+                _put_be32s(self.body, root + (1095 + 3135) * 8, bond_level)
+                _put_be32s(self.body, root + (1095 + 3140) * 8, 1)
+            return {'horses': done}
+        raise SaveDataError('horse data was not found in this save')
 
     def last_mission(self) -> Optional[dict]:
         """The mission the save was last at: latest timestamp (or last entry)."""
