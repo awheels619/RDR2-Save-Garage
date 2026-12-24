@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+*.spec
+dist/
+reference/
+data/
+saves/
+backups/
+*.tmp
+*.bin
+*.dec
+*.enc
