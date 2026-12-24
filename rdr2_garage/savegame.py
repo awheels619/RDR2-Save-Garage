@@ -289,11 +289,12 @@ class Save:
                 bad.append(s.name)
                 continue
             length = s.chks_offset + 20 - s.pso_offset
-            region = bytearray(self.body[s.pso_offset:s.pso_offset + length])
-            region[length - 20 + 8:length - 20 + 16] = b'\x00' * 8
             stored_len = _be32(self.body, s.chks_offset + 8)
             stored_hash = _be32(self.body, s.chks_offset + 12)
-            if stored_len != length or je_hash(bytes(region), CHKS_SEED) != stored_hash:
+            region = bytearray(self.body[s.pso_offset:s.pso_offset + length])
+            region[length - 20 + 8:length - 20 + 16] = b'\x00' * 8  # zero length+hash, match reference
+            calc = je_hash(bytes(region), CHKS_SEED)
+            if stored_len != length or calc != stored_hash:
                 bad.append(s.name)
         return bad
 
@@ -304,7 +305,6 @@ class Save:
             length = s.chks_offset + 20 - s.pso_offset
             region = bytearray(self.body[s.pso_offset:s.pso_offset + length])
             region[length - 20 + 8:length - 20 + 16] = b'\x00' * 8
-            self.body[s.chks_offset + 8:s.chks_offset + 16] = b'\x00' * 8
             h = je_hash(bytes(region), CHKS_SEED)
             _put_be32(self.body, s.chks_offset + 8, length)
             _put_be32(self.body, s.chks_offset + 12, h)

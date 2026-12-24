@@ -52,6 +52,28 @@ def test_medal_input_mapping():
     assert str(Decimal(12345) / 100) == "123.45"
 
 
+def test_update_checksums_matches_reference():
+    probe = Path(__file__).resolve().parents[1] / "saves" / "probe" / "SRDR30015__Save_Game_Data.bin"
+    if not probe.is_file():
+        return
+    from rdr2_garage import cli, rdr2save
+    payload, encrypted = cli.load_payload(probe.read_bytes(), "XBOX")
+    assert encrypted
+    # reference verifier must accept original
+    valid, _, _ = rdr2save.verify_chks(payload)
+    assert valid
+    # editing + our rehash must produce reference-valid CHKS
+    res = cli.apply_edits(payload, cash=None, honor=120, medals=["WNT1=gold"])
+    new_payload = res["payload"]
+    valid2, _, _ = rdr2save.verify_chks(new_payload)
+    assert valid2
+    assert savegame.Save(new_payload).bad_checksums() == []
+    # rehash-only must be byte-identical (no spurious changes)
+    s = savegame.Save(payload)
+    s.update_checksums()
+    assert s.payload() == payload
+
+
 def test_probe_save_if_present():
     probe = Path(__file__).resolve().parents[1] / "saves" / "probe" / "SRDR30015__Save_Game_Data.bin"
     if not probe.is_file():
