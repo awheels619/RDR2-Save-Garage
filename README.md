@@ -119,9 +119,15 @@ whole blob encrypted). `inspect` also accepts `AUTO` to try all three.
 | `ProfileSettings,savedgame` | 2568 B + 280 B, plaintext settings blob |
 | `SRDR30015,savedgame` | `Save Game Data` 656,848 B: AES-256-ECB, decrypts to `RSAV` v3, 9 chunks, `CHKS` valid |
 
-The 280-byte `Save Game Header` atoms are plaintext metadata (length-prefixed UTF-16LE label such as `Autosave) E...`), not encrypted and not part of the save crypto.
+The 280-byte `Save Game Header` atoms are plaintext metadata: version 5, encrypted data size, Jenkins hash of the encrypted `Save Game Data` atom, a chained hash over time/title/data hash, save time and UTF-16LE label. They are not encrypted, but the game checks them: whenever `Save Game Data` is uploaded, the uploader rebuilds and uploads `Save Game Header` too and verifies both copies.
 
 ## Known failure modes
+
+- Uploading an edited `Save Game Data` atom without rebuilding its companion
+  `Save Game Header` left the old data hash in place; the game then reported
+  "damaged save". Fixed: `upload_atom` now rebuilds and uploads the header
+  atom as well (size, data hash, chained hash), backs up the old header and
+  verifies both readbacks.
 
 - Clicking Refresh while a list is still running used to interleave two requests on
   one broker pipe and leave the log at "reading RDR2 cloud containers...".

@@ -1,0 +1,136 @@
+import copy
+import json
+import struct
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from rdr2_garage import cli, rdr2save
+
+
+def _synthetic_header():
+    header = bytearray(rdr2save.XBOX_SAVE_HEADER_SIZE)
+    struct.pack_into("<I", header, 0, rdr2save.XBOX_SAVE_HEADER_VERSION)
+    struct.pack_into("<Q", header, 0x10, 1798000000)
+    title = "Eastward Bound - Chapter 1: Colter".encode("utf-16-le")
+    header[0x18:0x18 + len(title)] = title
+    return bytes(header)
+
+
+def test_build_save_header_for_new_data():
+    old_data = b"old encrypted atom" * 8
+    old_header = rdr2save.build_save_header(_synthetic_header(), old_data)
+    assert rdr2save.verify_save_header(old_header, old_data)
+
+    new_data = b"new encrypted atom" * 8
+    new_header = rdr2save.build_save_header(old_header, new_data)
+    assert rdr2save.verify_save_header(new_header, new_data)
+    assert not rdr2save.verify_save_header(old_header, new_data)
+
+    parsed = rdr2save.parse_save_header(new_header)
+    assert parsed["version"] == rdr2save.XBOX_SAVE_HEADER_VERSION
+    assert parsed["data_size"] == len(new_data)
+    assert parsed["data_hash"] == rdr2save.save_data_hash(new_data)
+    assert parsed["time"] == 1798000000
+    assert parsed["title"] == "Eastward Bound - Chapter 1: Colter"
+    assert parsed["chain_ok"]
+
+
+def test_tampered_save_header_is_rejected():
+    data = b"encrypted atom data"
+    header = bytearray(rdr2save.build_save_header(_synthetic_header(), data))
+    assert rdr2save.verify_save_header(bytes(header), data)
+    header[0x20] ^= 1
+    assert not rdr2save.verify_save_header(bytes(header), data)
+
+
+def test_real_save_header_pairs_rebuild_exactly():
+    candidates = [
+        Path(__file__).resolve().parents[1] / "saves" / "probe",
+        Path.home() / "AppData" / "Local" / "RDR2SaveGarage" / "downloads" / "SRDR30015_savedgame",
+        Path.home() / "AppData" / "Local" / "RDR2SaveGarage" / "downloads" / "SRDR30002_savedgame",
+        Path.home() / "AppData" / "Local" / "RDR2SaveGarage" / "downloads" / "SRDR30000_savedgame",
+    ]
+    checked = 0
+    for folder in candidates:
+        data_files = list(folder.glob("*Save_Game_Data.bin")) + list(folder.glob("Save_Game_Data.bin"))
+        header_files = list(folder.glob("*Save_Game_Header.bin")) + list(folder.glob("Save_Game_Header.bin"))
+        for data_path in data_files:
+            data = data_path.read_bytes()
+            for header_path in header_files:
+                header = header_path.read_bytes()
+                if not rdr2save.verify_save_header(header, data):
+                    continue
+                assert rdr2save.build_save_header(header, data) == header
+                checked += 1
+    assert checked > 0, "no local Save Game Data / Header pair was available to verify"
+
+
+class _Resp:
+    def __init__(self, manifest):
+        self.content = json.dumps(manifest).encode()
+        self.headers = {"etag": '"test-etag"'}
+
+
+class _FakeStorage:
+    def __init__(self, data, header):
+        self.blobs = {
+            "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA": data,
+            "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB": header,
+        }
+        self.manifest_data = {"atoms": {
+            "Save Game Data": "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA,binary",
+            "Save Game Header": "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB,binary",
+        }}
+        self.lock_ext = None
+
+    def list_containers(self):
+        return ([{"fileName": "SRDR30002,savedgame", "displayName": "SRDR30002",
+                  "clientFileTime": "2026-12-24T19:56:20"}], [])
+
+    def manifest(self, filename):
+        return copy.deepcopy(self.manifest_data), _Resp(self.manifest_data)
+
+    def download(self, atom):
+        return self.blobs[atom.split(",")[0]]
+
+    def upload_atom(self, atom, data, progress):
+        self.blobs[atom] = data
+        progress("CommitAtom", atom)
+
+    def update(self, container, intended, etag):
+        self.manifest_data = copy.deepcopy(intended)
+
+    def release_leftover(self):
+        return None
+
+    def acquire_lock(self):
+        self.lock_ext = "test"
+
+    def release_lock(self, uploaded=False):
+        self.lock_ext = None
+
+
+def test_upload_rebuilds_companion_header(tmp_path):
+    old_data = b"old encrypted atom" * 8
+    old_header = rdr2save.build_save_header(_synthetic_header(), old_data)
+    new_data = b"edited encrypted atom" * 8
+    fake = _FakeStorage(old_data, old_header)
+    session = SimpleNamespace(storage=fake, data_dir=tmp_path)
+
+    logs = []
+    res = cli.upload_atom(session, "SRDR30002,savedgame", "Save Game Data", new_data, log=logs.append)
+
+    assert res["headerAtom"] == "Save Game Header"
+    data_atom = fake.manifest_data["atoms"]["Save Game Data"].split(",")[0]
+    header_atom = fake.manifest_data["atoms"]["Save Game Header"].split(",")[0]
+    assert data_atom != "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+    assert header_atom != "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
+    assert fake.download(data_atom) == new_data
+    new_header = fake.download(header_atom)
+    assert rdr2save.verify_save_header(new_header, new_data)
+    assert (Path(res["backup"]) / "old_atom.bin").read_bytes() == old_data
+    assert (Path(res["backup"]) / "old_header.bin").read_bytes() == old_header
+    assert any("Save Game Header" in line for line in logs)

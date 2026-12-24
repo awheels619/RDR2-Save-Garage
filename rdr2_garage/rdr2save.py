@@ -41,6 +41,60 @@ HEADER_SIZES = {
     "XBOX": 0,
 }
 
+# ---- Xbox "Save Game Header" companion atom --------------------------------
+# The cloud container keeps a 280-byte plaintext header next to Save Game Data:
+#   u32 version (5), u32 data size, u32 Jehash(encrypted data, seed 0),
+#   u32 chained hash, u64 save time, then 0x100 bytes UTF-16LE title.
+# The chained hash is over time, title and data hash, in that order.
+XBOX_SAVE_HEADER_SIZE = 0x118
+XBOX_SAVE_HEADER_VERSION = 5
+
+
+def save_data_hash(data: bytes) -> int:
+    """Hash stored in the Xbox Save Game Header: Jenkins hash over the encrypted atom, seed 0."""
+    return je_hash(data, 0)
+
+
+def _xbox_header_chain(header: bytes) -> int:
+    value = je_hash(header[0x10:0x18], 0)
+    value = je_hash(header[0x18:0x118], value)
+    return je_hash(header[0x08:0x0C], value)
+
+
+def parse_save_header(header: bytes) -> Dict:
+    if len(header) != XBOX_SAVE_HEADER_SIZE:
+        raise SaveFormatError(f"Save Game Header must be {XBOX_SAVE_HEADER_SIZE} bytes")
+    version, size, data_hash, chain = struct.unpack_from("<4I", header, 0)
+    save_time = struct.unpack_from("<Q", header, 0x10)[0]
+    title = header[0x18:0x118].decode("utf-16-le", "replace").split("\0", 1)[0]
+    return {"version": version, "data_size": size, "data_hash": data_hash,
+            "chain": chain, "time": save_time, "title": title,
+            "chain_ok": chain == _xbox_header_chain(header)}
+
+
+def verify_save_header(header: bytes, data: bytes) -> bool:
+    """True when the header matches this encrypted Save Game Data atom and its own chain."""
+    try:
+        parsed = parse_save_header(header)
+    except SaveFormatError:
+        return False
+    return (parsed["version"] == XBOX_SAVE_HEADER_VERSION
+            and parsed["data_size"] == len(data)
+            and parsed["data_hash"] == save_data_hash(data)
+            and parsed["chain_ok"])
+
+
+def build_save_header(template: bytes, data: bytes) -> bytes:
+    """Rebuild Save Game Header for new encrypted data, keeping the save time and title."""
+    if len(template) != XBOX_SAVE_HEADER_SIZE:
+        raise SaveFormatError(f"Save Game Header must be {XBOX_SAVE_HEADER_SIZE} bytes")
+    header = bytearray(template)
+    struct.pack_into("<I", header, 0x04, len(data) & 0xFFFFFFFF)
+    struct.pack_into("<I", header, 0x08, save_data_hash(data))
+    struct.pack_into("<I", header, 0x0C, _xbox_header_chain(bytes(header)))
+    return bytes(header)
+
+
 # Mainstream RDR2 tooling (bucanero's rdr2-decrypter, the C# RDR2SaveEditor) uses
 # 0x3FAC7125. Dxian998's RDR-Save-Crypto states 0x3FA9E745. Both are accepted on
 # verify; CHKS_SEED is the one written when rehashing.

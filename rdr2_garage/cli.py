@@ -348,8 +348,13 @@ def cmd_rehash(args):
 def upload_atom(s, container_query, atom_name, new_data, *, log=print):
     """Replace one atom's content in an RDR2 Connected Storage container.
 
-    Backs up the old atom + manifest first, locks the save, re-reads and
-    verifies the cloud copy after writing. Shared by the CLI and the GUI.
+    When replacing "Save Game Data", the companion "Save Game Header" atom is
+    rebuilt from the new encrypted data (size, Jenkins hash and chained hash)
+    and uploaded with it. The game rejects the save as damaged if that header
+    still describes the old data.
+
+    Backs up the old atom(s) + manifest first, locks the save, re-reads and
+    verifies the cloud copies after writing. Shared by the CLI and the GUI.
     """
     if not new_data or len(new_data) > storage_limit():
         raise ToolError('upload file is empty or too large')
@@ -370,13 +375,34 @@ def upload_atom(s, container_query, atom_name, new_data, *, log=print):
     if not str(filename).lower().endswith(',savedgame'):
         raise ToolError('container fileName %r is not a savedGame container; upload protocol unknown' % filename)
 
+    companion = None
+    companion_data = None
+    old_header = None
+    if atom_name == 'Save Game Data':
+        companion = next((a for a in atoms if a['name'] == 'Save Game Header'), None)
+        if companion is not None:
+            old_header = s.storage.download(companion['atom'])
+            if len(old_header) != rdr2save.XBOX_SAVE_HEADER_SIZE:
+                raise ToolError('Save Game Header is %d bytes, expected %d' % (
+                    len(old_header), rdr2save.XBOX_SAVE_HEADER_SIZE))
+            companion_data = rdr2save.build_save_header(old_header, new_data)
+            if not rdr2save.verify_save_header(companion_data, new_data):
+                raise ToolError('rebuilt Save Game Header failed verification')
+
     stamp = time.strftime('%Y%m%d-%H%M%S')
     backup_dir = s.data_dir / 'backups' / (stamp + '-' + uuid.uuid4().hex[:8])
     backup_dir.mkdir(parents=True, exist_ok=True)
     (backup_dir / 'manifest.json').write_bytes(resp.content)
-    (backup_dir / 'old_atom.bin').write_bytes(s.storage.download(atom['atom']))
+    old_atom = s.storage.download(atom['atom'])
+    (backup_dir / 'old_atom.bin').write_bytes(old_atom)
+    if companion is not None and companion_data is not None and old_header is not None:
+        (backup_dir / 'old_header.bin').write_bytes(old_header)
     (backup_dir / 'upload.txt').write_text('%s\n%s\n' % (filename, atom_name), encoding='utf-8')
     log('backup: %s' % backup_dir)
+
+    uploads = [(atom, new_data, str(uuid.uuid4()).upper())]
+    if companion is not None and companion_data is not None:
+        uploads.append((companion, companion_data, str(uuid.uuid4()).upper()))
 
     locked = updated = update_attempted = False
     try:
@@ -389,9 +415,10 @@ def upload_atom(s, container_query, atom_name, new_data, *, log=print):
         cur_etag = cresp.headers.get('etag') or etag
         if canonical(current) != canonical(manifest) or (etag and cur_etag != etag):
             raise ToolError('cloud save changed since it was read; nothing written')
-        new_id = str(uuid.uuid4()).upper()
-        s.storage.upload_atom(new_id, new_data, lambda stage, atom=None, **kw: log('  stage %s %s' % (stage, atom or '')))
-        replacements = {atom['name']: {'atom': new_id + ',binary', 'size': len(new_data)}}
+        replacements = {}
+        for target_atom, content, new_id in uploads:
+            s.storage.upload_atom(new_id, content, lambda stage, atom=None, **kw: log('  stage %s %s' % (stage, atom or '')))
+            replacements[target_atom['name']] = {'atom': new_id + ',binary', 'size': len(content)}
         intended = storage.rebuild_manifest(current, replacements)
         again, aresp = s.storage.manifest(filename)
         if canonical(again) != canonical(current) or (aresp.headers.get('etag') and aresp.headers['etag'] != cur_etag):
@@ -402,18 +429,23 @@ def upload_atom(s, container_query, atom_name, new_data, *, log=print):
         returned, _ = s.storage.manifest(filename)
         if storage.reference_fingerprint(returned) != storage.reference_fingerprint(intended):
             raise ToolError('cloud manifest verification failed after update')
-        readback = s.storage.download(returned_atom(returned, atom['name']))
-        if len(readback) != len(new_data) or hashlib.sha256(readback).digest() != hashlib.sha256(new_data).digest():
-            raise ToolError('cloud readback differs from uploaded file')
-        log('upload verified: %s / %s' % (filename, atom['name']))
+        for target_atom, content, _new_id in uploads:
+            readback = s.storage.download(returned_atom(returned, target_atom['name']))
+            if len(readback) != len(content) or hashlib.sha256(readback).digest() != hashlib.sha256(content).digest():
+                raise ToolError('cloud readback differs from uploaded %s' % target_atom['name'])
+        log('upload verified: %s / %s%s' % (
+            filename, atom['name'], ' (+ Save Game Header)' if companion is not None else ''))
     finally:
         if locked or getattr(s.storage, 'lock_ext', None):
             try:
                 s.storage.release_lock(uploaded=updated or update_attempted)
             except Exception as exc:
                 log('warning: lock release failed: %s' % exc)
-    return {'fileName': filename, 'atom': atom_name, 'backup': str(backup_dir), 'bytes': len(new_data)}
-
+    out = {'fileName': filename, 'atom': atom_name, 'backup': str(backup_dir), 'bytes': len(new_data)}
+    if companion is not None:
+        out['headerAtom'] = 'Save Game Header'
+        out['headerBytes'] = len(companion_data)
+    return out
 
 def cmd_upload(args):
     new_data = Path(args.file).read_bytes()
