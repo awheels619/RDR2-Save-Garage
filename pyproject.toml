@@ -1,7 +1,7 @@
 [project]
-name = "rdr2-save-garage"
-version = "0.2.0"
-description = "Red Dead Redemption 2 Xbox cloud save garage and save editor core"
+name = "gta5-save-garage"
+version = "0.1.0"
+description = "Grand Theft Auto V Xbox Series X|S cloud save garage and story save editor core"
 authors = [
     { name = "DeepSeek" },
     { name = "awheels619", email = "Awheels619-hub@users.noreply.github.com" },
@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["pycryptodome>=3.20"]
 
 [project.scripts]
-rdr2-save-garage = "rdr2_garage.cli:main"
+gta5-save-garage = "gta5_garage.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["rdr2_garage*"]
+include = ["gta5_garage*"]
