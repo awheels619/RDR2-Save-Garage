@@ -186,10 +186,20 @@ MEDAL_INPUT = {'none': 2, 'no medal': 2, 'no_medal': 2, 'completed': 2, 'bronze'
                'silver': 4, 'gold': 5, '2': 2, '3': 3, '4': 4, '5': 5}
 
 
-def apply_edits(payload: bytes, *, cash=None, honor=None, medals=None) -> dict:
+def apply_edits(payload: bytes, *, cash=None, honor=None, medals=None,
+                max_arthur: bool = False, max_horse: bool = False,
+                max_honor: bool = False) -> dict:
     """Apply field edits to a decrypted payload, fix CHKS, return summary + new payload."""
     s = savegame.Save(payload)
-    done = {'cash': None, 'honor': None, 'medals': []}
+    done = {'cash': None, 'honor': None, 'medals': [],
+            'max_arthur': None, 'max_horse': None, 'max_honor': False}
+    if max_arthur:
+        done['max_arthur'] = s.max_player_attributes()
+    if max_horse:
+        done['max_horse'] = s.max_horse()
+    if max_honor:
+        done['max_honor'] = True
+        s.max_honor()
     if cash is not None:
         cents = _parse_dollars(cash)
         s.set_cash(cents)
@@ -480,7 +490,9 @@ def cmd_info(args):
 def cmd_edit(args):
     raw = Path(args.file).read_bytes()
     payload, encrypted = load_payload(raw, args.platform)
-    res = apply_edits(payload, cash=args.cash, honor=args.honor, medals=args.medal)
+    res = apply_edits(payload, cash=args.cash, honor=args.honor, medals=args.medal,
+                      max_arthur=args.max_arthur, max_horse=args.max_horse,
+                      max_honor=args.max_honor)
     new_payload = res.pop('payload')
     if args.encrypt:
         out_bytes = rdr2save.encrypt_file(new_payload, args.platform)
@@ -548,6 +560,12 @@ def build_parser():
     sp.add_argument('--honor', type=int, help='honor value, e.g. -320..320')
     sp.add_argument('--medal', action='append', metavar='CODE=MEDAL',
                     help='mission code and none/bronze/silver/gold, e.g. WNT1=gold')
+    sp.add_argument('--max-arthur', action='store_true',
+                    help='max Health/Stamina/Dead Eye ranks, points and cores')
+    sp.add_argument('--max-horse', action='store_true',
+                    help='max bonding, bond XP and cores for every owned horse')
+    sp.add_argument('--max-honor', action='store_true',
+                    help='unlock wide honor range and set honor to +320')
     sp.add_argument('--encrypt', action='store_true', help='write an Xbox-encrypted atom')
     sp.set_defaults(fn=cmd_edit)
 

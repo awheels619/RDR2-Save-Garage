@@ -5,4 +5,4 @@ Made by DeepSeek and awheels619.
 Adapted from NotHGM/save-garage (GPL-3.0) for the RDR2 title, targeting
 Xbox One / Xbox Series cloud saves.
 """
-__version__ = "0.2.1"
+__version__ = "0.3.0"

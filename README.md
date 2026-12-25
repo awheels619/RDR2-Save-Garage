@@ -44,14 +44,16 @@ wizard like Save Garage:
    it by its **last completed mission and chapter** (e.g. `Enter, Pursued by a
    Memory · Chapter 1: Colter`) with honor, cash and mission count. Select
    the save to edit (newest first).
-3. **Edit** — form for **Cash ($)**, **Honor** (with rank/range note), and a
-   table of completed missions where you pick a mission and change its medal
-   (none / bronze / silver / gold). *Apply edits* writes the decrypted
-   payload, fixes every section's `CHKS` checksum and encrypts the Xbox atom
-   (`edited.bin`) next to the download; your original download stays intact.
+3. **Edit** — form for **Cash ($)**, **Honor** (with rank/range note), **one-click
+   max checkboxes** for Arthur's Health/Stamina/Dead Eye, horse bonding/cores and
+   max honor (+320), plus a table of completed missions where you pick a mission
+   and change its medal (none / bronze / silver / gold). *Apply edits* writes the
+   decrypted payload, fixes every section's `CHKS` checksum and encrypts the Xbox
+   atom (`edited.bin`) next to the download; your original download stays intact.
 4. **Send it back** — container, atom and encrypted file are pre-filled from
-   the save you edited. Confirm, and the tool backs up the old atom, locks the
-   cloud save, uploads, updates the manifest and re-downloads to verify.
+   the save you edited. Confirm, and the tool backs up the old data, rebuilds the
+   companion `Save Game Header`, locks the cloud save, uploads both atoms, updates
+   the manifest and re-downloads both to verify.
 
 Passing arguments uses the CLI:
 
@@ -59,6 +61,7 @@ Passing arguments uses the CLI:
 .\dist\RDR2SaveGarage.exe doctor
 .\dist\RDR2SaveGarage.exe info SRDR30015.bin
 .\dist\RDR2SaveGarage.exe edit save.dec -o save.mod.dec --cash 5000 --honor 120 --medal WNT1=gold
+.\dist\RDR2SaveGarage.exe edit save.dec -o save.max.dec --max-arthur --max-horse --max-honor --cash 999999.99
 .\dist\RDR2SaveGarage.exe list
 ```
 
@@ -67,6 +70,11 @@ Passing arguments uses the CLI:
 - Cash in cents stored as a 64-bit inventory stack + `CAREER_CASH` stat mirror
   (disabled with a note when the save holds no cash stack yet).
 - Honor (`playerRPGData` fields + `HONOR_CURRENT` mirror + high/low water).
+- One-click max Arthur: Health / Stamina / Dead Eye rank 8, points 999999, cores
+  100, Dead Eye live meter full.
+- One-click max horse: every owned horse slot to bonding level 4, bond XP 2000,
+  health/stamina cores 100, sprint bonding bonus unlocked.
+- One-click max honor: wide honor range feature unlocked, honor set to +320.
 - Completed mission medals (none / bronze / silver / gold).
 - Mission codes/titles use the game's own mission catalog (257 entries).
 

@@ -24,7 +24,7 @@ MEDALS = ["completed, no medal", "bronze", "silver", "gold"]
 STEPS = [
     ("Sign in", "Connect the Xbox app"),
     ("Get saves", "Download cloud saves, pick one"),
-    ("Edit", "Cash, honor, mission medals"),
+    ("Edit", "Cash, honor, stats, horse, missions"),
     ("Send back", "Encrypt and upload to Xbox"),
 ]
 
@@ -253,6 +253,27 @@ class App(tk.Tk):
         self.lbl_honor_note.grid(row=1, column=2, sticky="w")
         form.columnconfigure(2, weight=1)
 
+        opts = tk.Frame(page, bg="#f4efe3", padx=14, pady=10, highlightbackground="#e3dbc9",
+                        highlightthickness=1)
+        opts.pack(fill="x", pady=(0, 10))
+        tk.Label(opts, text="One-click max / unlock", font=("Segoe UI", 10, "bold"),
+                 bg="#f4efe3", fg=TEXT).pack(anchor="w", pady=(0, 4))
+        self.var_max_arthur = tk.BooleanVar(value=False)
+        self.var_max_horse = tk.BooleanVar(value=False)
+        self.var_max_honor = tk.BooleanVar(value=False)
+        for var in (self.var_max_arthur, self.var_max_horse, self.var_max_honor):
+            var.trace_add('write', lambda *_: self._mark_dirty())
+        tk.Checkbutton(opts, text="Max Arthur \u2014 Health / Stamina / Dead Eye rank 8, max points, full cores",
+                       variable=self.var_max_arthur, bg="#f4efe3", fg=TEXT,
+                       activebackground="#f4efe3", selectcolor=CARD, anchor="w").pack(fill="x")
+        tk.Checkbutton(opts, text="Max horse \u2014 bonding 4, bond XP 2000, full health + stamina cores",
+                       variable=self.var_max_horse, bg="#f4efe3", fg=TEXT,
+                       activebackground="#f4efe3", selectcolor=CARD, anchor="w").pack(fill="x")
+        tk.Checkbutton(opts, text="Max honor \u2014 unlock wide range and set +320",
+                       variable=self.var_max_honor, bg="#f4efe3", fg=TEXT,
+                       activebackground="#f4efe3", selectcolor=CARD, anchor="w",
+                       command=self._max_honor_toggled).pack(fill="x")
+
         tk.Label(page, text="Completed missions \u2014 pick one and change its medal",
                  font=("Segoe UI", 10, "bold"), bg=CARD, fg=TEXT).pack(anchor="w", pady=(2, 4))
         mrow = tk.Frame(page, bg=CARD)
@@ -297,10 +318,11 @@ class App(tk.Tk):
     # ---- step 4: send back -----------------------------------------------
     def _build_step4(self, page):
         self.page_head(page, "Step 4 \u2014 Send the edited save back to Xbox",
-                       "Uploads one atom to your Red Dead Redemption 2 Connected Storage container. "
-                       "Close RDR2 on your Xbox first so it does not overwrite the change. The tool backs up "
-                       "the old atom and manifest locally, takes the cloud save lock, writes the new atom, "
-                       "updates the manifest, then downloads the result again to verify it byte-for-byte.")
+                       "Uploads the edited save to your Red Dead Redemption 2 Connected Storage container. "
+                       "Close RDR2 first so it does not overwrite the change. The tool backs up the old data, "
+                       "rebuilds the companion Save Game Header (data hash + chained hash), takes the cloud save "
+                       "lock, writes both atoms, updates the manifest, then downloads both again to verify "
+                       "them byte-for-byte.")
         form = tk.Frame(page, bg=CARD)
         form.pack(fill="x")
         tk.Label(form, text="Container", font=("Segoe UI", 10, "bold"), bg=CARD,
@@ -627,6 +649,10 @@ class App(tk.Tk):
             self.var_cash.set(("%.2f" % Decimal(dollars)))
             self.lbl_cash_note.configure(text="currently " + fmt_money(ident["cash"]))
         # honor
+        self.var_max_arthur.set(False)
+        self.var_max_horse.set(False)
+        self.var_max_honor.set(False)
+        self.ent_honor.configure(state="normal")
         self.var_honor.set(str(ident.get("honor") if ident.get("honor") is not None else 0))
         self.honor_base = ident.get("honor")
         limit = ident.get("honor_limit", 240)
@@ -649,6 +675,16 @@ class App(tk.Tk):
                 self.work_enc.name, self.work_enc.stat().st_size))
         else:
             self.lbl_s3_status.configure(text="No changes applied yet.")
+
+    def _max_honor_toggled(self):
+        if self.var_max_honor.get():
+            self.ent_honor.configure(state="disabled")
+            if not self._loading_form:
+                self.var_honor.set("320")
+        else:
+            self.ent_honor.configure(state="normal")
+            if not self._loading_form and self.honor_base is not None:
+                self.var_honor.set(str(self.honor_base))
 
     @staticmethod
     def honor_rank(honor: int) -> int:
@@ -717,26 +753,32 @@ class App(tk.Tk):
                 return
             if new_dollars != Decimal(self.cash_base):
                 cash = str(new_dollars)
-        honor_text = self.var_honor.get().strip()
-        try:
-            new_honor = int(honor_text)
-        except ValueError:
-            messagebox.showerror("RDR2 Save Garage", "Honor must be a whole number.")
-            return
-        honor = new_honor if new_honor != self.honor_base else None
+        max_honor = bool(self.var_max_honor.get())
+        honor = None
+        if not max_honor:
+            honor_text = self.var_honor.get().strip()
+            try:
+                new_honor = int(honor_text)
+            except ValueError:
+                messagebox.showerror("RDR2 Save Garage", "Honor must be a whole number.")
+                return
+            honor = new_honor if new_honor != self.honor_base else None
+        max_arthur = bool(self.var_max_arthur.get())
+        max_horse = bool(self.var_max_horse.get())
         medals = []
         for code, row in self.mission_rows.items():
             cur = self.mtree.item(code, "values")[2]
             if cur != row["medal"]:
                 medals.append("%s=%s" % (code, cur))
-        if cash is None and honor is None and not medals:
+        if cash is None and honor is None and not medals and not max_arthur and not max_horse and not max_honor:
             self.lbl_s3_status.configure(text="No changes to apply." + (
             " (previously applied edit is still ready to upload)" if self.work_enc and self.work_enc.is_file() else ""))
             return
         s = self.session
 
         def work():
-            res = cli.apply_edits(payload, cash=cash, honor=honor, medals=medals)
+            res = cli.apply_edits(payload, cash=cash, honor=honor, medals=medals,
+                                  max_arthur=max_arthur, max_horse=max_horse, max_honor=max_honor)
             new_payload = res.pop("payload")
             rec = self.saves[self.selected]
             dec_path = rec["dir"] / "edited.dec"
@@ -762,6 +804,12 @@ class App(tk.Tk):
                 summary.append("honor=%s" % info["honor"])
             for m in info.get("medals", []):
                 summary.append("%s=%s" % (m["code"], savegame.MEDAL_NAMES.get(m["medal"], m["medal"])))
+            if info.get("max_arthur"):
+                summary.append("max Arthur (rank 8 + cores)")
+            if info.get("max_horse"):
+                summary.append("max horse (bonding 4 + cores)")
+            if info.get("max_honor"):
+                summary.append("max honor (+320)")
             self.log("applied edits: " + (", ".join(summary) or "checksums only") +
                      "  ->  " + str(enc_path))
             self.log("checksums after edit: %s" % (

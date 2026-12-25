@@ -134,3 +134,31 @@ def test_upload_rebuilds_companion_header(tmp_path):
     assert (Path(res["backup"]) / "old_atom.bin").read_bytes() == old_data
     assert (Path(res["backup"]) / "old_header.bin").read_bytes() == old_header
     assert any("Save Game Header" in line for line in logs)
+
+
+def test_cli_accepts_max_flags():
+    args = cli.build_parser().parse_args([
+        "edit", "in.bin", "-o", "out.bin", "--max-arthur", "--max-horse", "--max-honor"])
+    assert args.max_arthur and args.max_horse and args.max_honor
+
+
+def test_apply_edits_max_arthur_horse_honor():
+    probe = Path(__file__).resolve().parents[1] / "saves" / "probe" / "SRDR30015__Save_Game_Data.bin"
+    if not probe.is_file():
+        return
+    payload, _ = cli.load_payload(probe.read_bytes(), "XBOX")
+    res = cli.apply_edits(payload, max_arthur=True, max_horse=True, max_honor=True)
+    assert res["max_honor"] is True
+    assert set(res["max_arthur"]) >= {"health", "stamina", "dead_eye"}
+    assert res["max_horse"]["horses"]
+    new_payload = res["payload"]
+    from rdr2_garage import savegame
+    from rdr2_garage.savegame import joaat
+    s = savegame.Save(new_payload)
+    assert s.bad_checksums() == []
+    assert s.honor() == 320
+    for sub in ("HEALTH", "STAMINA", "SPECIAL_ABILITY"):
+        assert s.get_stat("RANK", joaat(sub)) == 8
+        assert s.get_stat("POINTS", joaat(sub)) == 999999
+    assert s.horses()[0]["bond_level"] == 4
+    assert [c["value"] for c in s.horses()[0]["cores"]] == [100, 100]
