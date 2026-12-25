@@ -256,8 +256,13 @@ class App(tk.Tk):
         opts = tk.Frame(page, bg="#f4efe3", padx=14, pady=10, highlightbackground="#e3dbc9",
                         highlightthickness=1)
         opts.pack(fill="x", pady=(0, 10))
-        tk.Label(opts, text="One-click max / unlock", font=("Segoe UI", 10, "bold"),
-                 bg="#f4efe3", fg=TEXT).pack(anchor="w", pady=(0, 4))
+        opt_head = tk.Frame(opts, bg="#f4efe3")
+        opt_head.pack(fill="x", pady=(0, 4))
+        tk.Label(opt_head, text="One-click max / unlock", font=("Segoe UI", 10, "bold"),
+                 bg="#f4efe3", fg=TEXT).pack(side="left")
+        tk.Button(opt_head, text="Select all three", font=("Segoe UI", 8),
+                  bg=CARD, fg=TEXT, relief="flat", padx=8, pady=2,
+                  command=self._select_all_max).pack(side="left", padx=10)
         self.var_max_arthur = tk.BooleanVar(value=False)
         self.var_max_horse = tk.BooleanVar(value=False)
         self.var_max_honor = tk.BooleanVar(value=False)
@@ -354,6 +359,10 @@ class App(tk.Tk):
                                     activeforeground="white", relief="flat", padx=16, pady=7,
                                     command=self.upload)
         self.btn_upload.pack(side="left")
+        self.btn_restore = tk.Button(act, text="Restore latest backup", font=("Segoe UI", 9),
+                                     bg=CARD, fg=TEXT, relief="flat", padx=10, pady=6,
+                                     command=self.restore_latest_backup)
+        self.btn_restore.pack(side="right")
         self.lbl_up_status = tk.Label(act, text="Nothing uploaded yet in this session.",
                                       font=("Segoe UI", 9), bg=CARD, fg=MUTED)
         self.lbl_up_status.pack(side="left", padx=10)
@@ -676,6 +685,12 @@ class App(tk.Tk):
         else:
             self.lbl_s3_status.configure(text="No changes applied yet.")
 
+    def _select_all_max(self):
+        self.var_max_arthur.set(True)
+        self.var_max_horse.set(True)
+        self.var_max_honor.set(True)
+        self._max_honor_toggled()
+
     def _max_honor_toggled(self):
         if self.var_max_honor.get():
             self.ent_honor.configure(state="disabled")
@@ -864,6 +879,43 @@ class App(tk.Tk):
         path = filedialog.askopenfilename(title="Choose the encrypted atom to upload")
         if path:
             self.var_up_file.set(path)
+
+    def restore_latest_backup(self):
+        if not self._require_session():
+            return
+        s = self.session
+        backups = cli.list_backups(s.data_dir)
+        if not backups:
+            messagebox.showinfo("RDR2 Save Garage", "No local upload backups were found.")
+            return
+        b = backups[0]
+        ok = messagebox.askyesno(
+            "Restore latest backup?",
+            "Upload this local backup back to Xbox cloud storage?\n\n"
+            "  Backup: %s\n  Container: %s\n  Atom: %s (%d bytes, header=%s)\n\n"
+            "Close RDR2 first. The tool backs up the current cloud data, rebuilds/verifies "
+            "the Save Game Header and reads both atoms back after writing." % (
+                b['name'], b['fileName'] or '(from upload.txt)', b['atom'], b['bytes'],
+                'yes' if b['hasHeader'] else 'no'))
+        if not ok:
+            return
+        self.btn_upload.configure(state="disabled")
+        self.btn_restore.configure(state="disabled")
+        self.lbl_up_status.configure(text="Restoring backup...")
+
+        def work():
+            return cli.restore_backup(s, b['dir'], b['fileName'], log=self.log)
+
+        def done(res):
+            self.btn_upload.configure(state="normal")
+            self.btn_restore.configure(state="normal")
+            self.lbl_up_status.configure(text="Restored: %s / %s" % (res["fileName"], res["atom"]))
+            self.log("RESTORED backup %s -> %s / %s (old cloud state backed up to %s)" % (
+                b['name'], res["fileName"], res["atom"], res["backup"]))
+            messagebox.showinfo("RDR2 Save Garage",
+                                "Backup restored and verified.\n\n%s / %s\nFrom: %s" % (
+                                    res["fileName"], res["atom"], b['name']))
+        self.bg("Restore backup", work, done)
 
     def upload(self):
         if not self._require_session():

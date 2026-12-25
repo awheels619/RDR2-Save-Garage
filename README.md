@@ -62,6 +62,11 @@ Passing arguments uses the CLI:
 .\dist\RDR2SaveGarage.exe info SRDR30015.bin
 .\dist\RDR2SaveGarage.exe edit save.dec -o save.mod.dec --cash 5000 --honor 120 --medal WNT1=gold
 .\dist\RDR2SaveGarage.exe edit save.dec -o save.max.dec --max-arthur --max-horse --max-honor --cash 999999.99
+.\dist\RDR2SaveGarage.exe inventory SRDR30015.bin --filter 0x7C407083
+.\dist\RDR2SaveGarage.exe hash HEALTH STAMINA SPECIAL_ABILITY
+.\dist\RDR2SaveGarage.exe edit save.dec -o save.item.dec --item 0x7C407083=5
+.\dist\RDR2SaveGarage.exe backups
+.\dist\RDR2SaveGarage.exe restore
 .\dist\RDR2SaveGarage.exe list
 ```
 
@@ -75,6 +80,14 @@ Passing arguments uses the CLI:
 - One-click max horse: every owned horse slot to bonding level 4, bond XP 2000,
   health/stamina cores 100, sprint bonding bonus unlocked.
 - One-click max honor: wide honor range feature unlocked, honor set to +320.
+- Inventory quantity editor: list stacks (`inventory`) and set an existing stack
+  with `--item HASH=QTY` (cash stays on `--cash` so `CAREER_CASH` stays in sync).
+- Name hashing: `hash ITEM_NAME` prints the joaat hash used by items/stats.
+- Backup browser and one-click restore: `backups` lists local upload backups,
+  `restore` sends the newest (or a chosen) backup back to Xbox cloud storage and
+  rebuilds/verifies the Save Game Header; the GUI Step 4 has a Restore latest
+  backup button.
+- GUI "Select all three" button checks Max Arthur, Max horse and Max honor.
 - Completed mission medals (none / bronze / silver / gold).
 - Mission codes/titles use the game's own mission catalog (257 entries).
 

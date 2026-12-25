@@ -162,3 +162,57 @@ def test_apply_edits_max_arthur_horse_honor():
         assert s.get_stat("POINTS", joaat(sub)) == 999999
     assert s.horses()[0]["bond_level"] == 4
     assert [c["value"] for c in s.horses()[0]["cores"]] == [100, 100]
+
+
+def test_inventory_quantity_edit_and_cash_guard():
+    probe = Path(__file__).resolve().parents[1] / "saves" / "probe" / "SRDR30015__Save_Game_Data.bin"
+    if not probe.is_file():
+        return
+    from rdr2_garage import savegame
+    payload, _ = cli.load_payload(probe.read_bytes(), "XBOX")
+    s = savegame.Save(payload)
+    stacks = [i for i in s.inventory() if i["hash"] not in (s.CASH_ITEM,)]
+    # pick a stack whose hash+slot is unique
+    counts = {}
+    for i in stacks:
+        counts[(i["hash"], i["slot"])] = counts.get((i["hash"], i["slot"]), 0) + 1
+    pick = next(i for i in stacks if counts[(i["hash"], i["slot"])] == 1)
+    res = s.set_item_quantity(pick["hash"], 42, pick["slot"])
+    assert res["quantity"] == 42
+    s.update_checksums()
+    s2 = savegame.Save(s.payload())
+    match = [i for i in s2.inventory() if i["hash"] == pick["hash"] and i["slot"] == pick["slot"]]
+    assert len(match) == 1 and match[0]["quantity"] == 42
+    try:
+        s2.set_item_quantity(s2.CASH_ITEM, 1)
+    except savegame.SaveDataError:
+        pass
+    else:
+        raise AssertionError("cash item must go through set_cash")
+
+
+def test_restore_backup_uses_saved_header(tmp_path, monkeypatch):
+    old_data = b"encrypted original" * 8
+    header = rdr2save.build_save_header(_synthetic_header(), old_data)
+    folder = tmp_path / "backups" / "20261224-000000-deadbeef"
+    folder.mkdir(parents=True)
+    (folder / "old_atom.bin").write_bytes(old_data)
+    (folder / "old_header.bin").write_bytes(header)
+    (folder / "upload.txt").write_text("SRDR30002,savedgame\nSave Game Data\n", encoding="utf-8")
+
+    recorded = {}
+
+    def fake_upload(s, container, atom, data, *, log=print, header_template=None):
+        recorded.update(container=container, atom=atom, data=data, header=header_template)
+        return {"fileName": container, "atom": atom, "bytes": len(data), "backup": "x"}
+
+    monkeypatch.setattr(cli, "upload_atom", fake_upload)
+    res = cli.restore_backup(None, folder, log=lambda *_: None)
+    assert recorded["container"] == "SRDR30002,savedgame"
+    assert recorded["atom"] == "Save Game Data"
+    assert recorded["data"] == old_data
+    assert recorded["header"] == header
+    assert res["restoredFrom"] == str(folder)
+
+    listed = cli.list_backups(tmp_path)
+    assert any(b["name"] == folder.name and b["hasHeader"] for b in listed)

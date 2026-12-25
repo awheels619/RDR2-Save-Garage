@@ -171,6 +171,27 @@ def describe_save(payload: bytes) -> dict:
     return out
 
 
+def cmd_hash(args):
+    for word in args.words:
+        print('%08X  %s' % (savegame.joaat(word), word))
+    return 0
+
+
+def cmd_inventory(args):
+    raw = Path(args.file).read_bytes()
+    payload, _encrypted = load_payload(raw, args.platform)
+    s = savegame.Save(payload)
+    stacks = s.inventory()
+    for stack in sorted(stacks, key=lambda i: (i['slot'], i['hash'])):
+        if args.filter:
+            needle = args.filter.lower().strip()
+            if not (needle == '%08x' % stack['hash'] or needle == str(stack['id'])):
+                continue
+        print('slot=%08X item=%08X id=%d qty=%d offset=%d' % (
+            stack['slot'], stack['hash'], stack['id'], stack['quantity'], stack['offset']))
+    return 0
+
+
 def _parse_dollars(text) -> int:
     try:
         value = Decimal(str(text).replace('$', '').replace(',', '').strip())
@@ -186,12 +207,28 @@ MEDAL_INPUT = {'none': 2, 'no medal': 2, 'no_medal': 2, 'completed': 2, 'bronze'
                'silver': 4, 'gold': 5, '2': 2, '3': 3, '4': 4, '5': 5}
 
 
+def _parse_u32(text: str) -> int:
+    raw = str(text).strip().lower()
+    try:
+        if raw.startswith('0x'):
+            value = int(raw, 16)
+        elif len(raw) == 8 and all(c in '0123456789abcdef' for c in raw):
+            value = int(raw, 16)
+        else:
+            value = int(raw, 10)
+    except ValueError:
+        raise ToolError('not a hash: %r (use 0x7C407083 or 2084597891)' % text)
+    if not 0 <= value <= 0xFFFFFFFF:
+        raise ToolError('hash out of 32-bit range: %r' % text)
+    return value
+
+
 def apply_edits(payload: bytes, *, cash=None, honor=None, medals=None,
-                max_arthur: bool = False, max_horse: bool = False,
+                items=None, max_arthur: bool = False, max_horse: bool = False,
                 max_honor: bool = False) -> dict:
     """Apply field edits to a decrypted payload, fix CHKS, return summary + new payload."""
     s = savegame.Save(payload)
-    done = {'cash': None, 'honor': None, 'medals': [],
+    done = {'cash': None, 'honor': None, 'medals': [], 'items': [],
             'max_arthur': None, 'max_horse': None, 'max_honor': False}
     if max_arthur:
         done['max_arthur'] = s.max_player_attributes()
@@ -207,6 +244,15 @@ def apply_edits(payload: bytes, *, cash=None, honor=None, medals=None,
     if honor is not None:
         s.set_honor(int(honor))
         done['honor'] = int(honor)
+    for spec in items or []:
+        if '=' not in spec:
+            raise ToolError('--item expects HASH=QTY, e.g. 0x7C407083=5')
+        item_text, qty_text = spec.split('=', 1)
+        try:
+            quantity = int(qty_text.strip(), 0)
+        except ValueError:
+            raise ToolError('item quantity is not a number: %r' % qty_text)
+        done['items'].append(s.set_item_quantity(_parse_u32(item_text), quantity))
     for spec in medals or []:
         if '=' not in spec:
             raise ToolError('--medal expects CODE=medal, e.g. WNT1=gold')
@@ -355,7 +401,7 @@ def cmd_rehash(args):
     return 0
 
 
-def upload_atom(s, container_query, atom_name, new_data, *, log=print):
+def upload_atom(s, container_query, atom_name, new_data, *, log=print, header_template: bytes | None = None):
     """Replace one atom's content in an RDR2 Connected Storage container.
 
     When replacing "Save Game Data", the companion "Save Game Header" atom is
@@ -392,10 +438,17 @@ def upload_atom(s, container_query, atom_name, new_data, *, log=print):
         companion = next((a for a in atoms if a['name'] == 'Save Game Header'), None)
         if companion is not None:
             old_header = s.storage.download(companion['atom'])
-            if len(old_header) != rdr2save.XBOX_SAVE_HEADER_SIZE:
-                raise ToolError('Save Game Header is %d bytes, expected %d' % (
-                    len(old_header), rdr2save.XBOX_SAVE_HEADER_SIZE))
-            companion_data = rdr2save.build_save_header(old_header, new_data)
+            if header_template is not None:
+                if len(header_template) != rdr2save.XBOX_SAVE_HEADER_SIZE:
+                    raise ToolError('restore header is %d bytes, expected %d' % (
+                        len(header_template), rdr2save.XBOX_SAVE_HEADER_SIZE))
+                template = header_template
+            else:
+                if len(old_header) != rdr2save.XBOX_SAVE_HEADER_SIZE:
+                    raise ToolError('Save Game Header is %d bytes, expected %d' % (
+                        len(old_header), rdr2save.XBOX_SAVE_HEADER_SIZE))
+                template = old_header
+            companion_data = rdr2save.build_save_header(template, new_data)
             if not rdr2save.verify_save_header(companion_data, new_data):
                 raise ToolError('rebuilt Save Game Header failed verification')
 
@@ -457,6 +510,90 @@ def upload_atom(s, container_query, atom_name, new_data, *, log=print):
         out['headerBytes'] = len(companion_data)
     return out
 
+def list_backups(data_dir: Path) -> list[dict]:
+    """Upload backups, newest first. Each has fileName, atom, dir, bytes, hasHeader."""
+    root = Path(data_dir) / 'backups'
+    out = []
+    if not root.is_dir():
+        return out
+    for folder in sorted((d for d in root.iterdir() if d.is_dir()), reverse=True):
+        atom_file = folder / 'old_atom.bin'
+        if not atom_file.is_file():
+            continue
+        upload_txt = folder / 'upload.txt'
+        lines = upload_txt.read_text(encoding='utf-8', errors='replace').splitlines() if upload_txt.is_file() else []
+        out.append({'name': folder.name, 'dir': str(folder),
+                    'fileName': lines[0] if lines else None,
+                    'atom': lines[1] if len(lines) > 1 else 'Save Game Data',
+                    'bytes': atom_file.stat().st_size,
+                    'hasHeader': (folder / 'old_header.bin').is_file()})
+    return out
+
+
+def restore_backup(s, backup_dir, container: str | None = None, *, log=print):
+    """Upload a backed-up atom (and its header) back to the cloud via upload_atom."""
+    folder = Path(backup_dir)
+    atom_file = folder / 'old_atom.bin'
+    if not atom_file.is_file():
+        raise ToolError('backup has no old_atom.bin: %s' % folder)
+    data = atom_file.read_bytes()
+    upload_txt = folder / 'upload.txt'
+    lines = upload_txt.read_text(encoding='utf-8', errors='replace').splitlines() if upload_txt.is_file() else []
+    target = container or (lines[0] if lines else None)
+    if not target:
+        raise ToolError('backup has no container name; pass --container')
+    atom = lines[1] if len(lines) > 1 else 'Save Game Data'
+    header = None
+    header_file = folder / 'old_header.bin'
+    if atom == 'Save Game Data' and header_file.is_file():
+        header = header_file.read_bytes()
+        if not rdr2save.verify_save_header(header, data):
+            raise ToolError('backup header does not match backup data')
+    log('restoring %s / %s from %s' % (target, atom, folder.name))
+    res = upload_atom(s, target, atom, data, log=log, header_template=header)
+    res['restoredFrom'] = str(folder)
+    return res
+
+
+def cmd_backups(args):
+    backups = list_backups(args.data_dir)
+    if args.json:
+        _print_json(backups)
+        return 0
+    if not backups:
+        print('no backups in', args.data_dir / 'backups')
+        return 0
+    for b in backups:
+        print('%s  %s / %s  %d bytes  header=%s' % (
+            b['name'], b['fileName'], b['atom'], b['bytes'], 'yes' if b['hasHeader'] else 'no'))
+    return 0
+
+
+def cmd_restore(args):
+    backups = list_backups(args.data_dir)
+    chosen = None
+    if args.backup:
+        staged = Path(args.backup)
+        if staged.is_dir() and (staged / 'old_atom.bin').is_file():
+            chosen = str(staged)
+        else:
+            match = [b for b in backups if b['name'] == args.backup]
+            if not match:
+                raise ToolError('backup not found: %s' % args.backup)
+            chosen = match[0]['dir']
+    else:
+        if not backups:
+            raise ToolError('no backups to restore')
+        chosen = backups[0]['dir']
+    s = Session(args.data_dir)
+    try:
+        res = restore_backup(s, chosen, args.container, log=print)
+        _print_json({k: v for k, v in res.items() if k != 'data'})
+    finally:
+        s.close()
+    return 0
+
+
 def cmd_upload(args):
     new_data = Path(args.file).read_bytes()
     s = Session(args.data_dir)
@@ -491,8 +628,8 @@ def cmd_edit(args):
     raw = Path(args.file).read_bytes()
     payload, encrypted = load_payload(raw, args.platform)
     res = apply_edits(payload, cash=args.cash, honor=args.honor, medals=args.medal,
-                      max_arthur=args.max_arthur, max_horse=args.max_horse,
-                      max_honor=args.max_honor)
+                      items=args.item, max_arthur=args.max_arthur,
+                      max_horse=args.max_horse, max_honor=args.max_honor)
     new_payload = res.pop('payload')
     if args.encrypt:
         out_bytes = rdr2save.encrypt_file(new_payload, args.platform)
@@ -552,7 +689,17 @@ def build_parser():
     sp.add_argument('-p', '--platform', default='XBOX', choices=['PC', 'PS4', 'XBOX'])
     sp.set_defaults(fn=cmd_info)
 
-    sp = sub.add_parser('edit', help='edit cash, honor and mission medals, fixing CHKS')
+    sp = sub.add_parser('hash', help='compute joaat hashes for item/stat names')
+    sp.add_argument('words', nargs='+')
+    sp.set_defaults(fn=cmd_hash)
+
+    sp = sub.add_parser('inventory', help='list inventory stacks with item hashes and quantities')
+    sp.add_argument('file')
+    sp.add_argument('-p', '--platform', default='XBOX', choices=['XBOX', 'PC', 'PS4'])
+    sp.add_argument('--filter', help='only one item hash or string id')
+    sp.set_defaults(fn=cmd_inventory)
+
+    sp = sub.add_parser('edit', help='edit cash, honor, inventory, stats, horses and mission medals, fixing CHKS')
     sp.add_argument('file')
     sp.add_argument('-o', '--output', required=True)
     sp.add_argument('-p', '--platform', default='XBOX', choices=['PC', 'PS4', 'XBOX'])
@@ -560,6 +707,8 @@ def build_parser():
     sp.add_argument('--honor', type=int, help='honor value, e.g. -320..320')
     sp.add_argument('--medal', action='append', metavar='CODE=MEDAL',
                     help='mission code and none/bronze/silver/gold, e.g. WNT1=gold')
+    sp.add_argument('--item', action='append', metavar='HASH=QTY',
+                    help='set an existing inventory stack quantity, e.g. 0x7C407083=5')
     sp.add_argument('--max-arthur', action='store_true',
                     help='max Health/Stamina/Dead Eye ranks, points and cores')
     sp.add_argument('--max-horse', action='store_true',
@@ -586,6 +735,15 @@ def build_parser():
     sp.add_argument('-o', '--output')
     sp.add_argument('--seed', help='hex seed override, e.g. 0x3FAC7125')
     sp.set_defaults(fn=cmd_rehash)
+
+    sp = sub.add_parser('backups', help='list local upload backups, newest first')
+    sp.add_argument('--json', action='store_true')
+    sp.set_defaults(fn=cmd_backups)
+
+    sp = sub.add_parser('restore', help='restore a local upload backup to Xbox cloud storage')
+    sp.add_argument('backup', nargs='?', help='backup folder name or path (default: newest)')
+    sp.add_argument('--container', help='override the container fileName from upload.txt')
+    sp.set_defaults(fn=cmd_restore)
 
     sp = sub.add_parser('upload', help='replace one atom of a cloud container (dangerous, backs up first)')
     sp.add_argument('--container', required=True, help='exact container fileName (or unique substring)')

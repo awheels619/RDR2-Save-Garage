@@ -390,6 +390,23 @@ class Save:
         if off is not None:
             _put_be32s(self.body, off, min(cents, 0x7FFFFFFF))
 
+    def set_item_quantity(self, item_hash: int, quantity: int, slot: Optional[int] = None) -> dict:
+        """Change one inventory stack's quantity. item_hash is joaat(ITEM_NAME)."""
+        if item_hash == self.CASH_ITEM:
+            raise SaveDataError('cash is edited with set_cash so CAREER_CASH stays in sync')
+        if not 0 <= quantity <= 999_999:
+            raise SaveDataError('item quantity must be 0..999999')
+        hits = [i for i in self.inventory()
+                if i['hash'] == item_hash and (slot is None or i['slot'] == slot)]
+        if not hits:
+            raise SaveDataError('item %08X%s is not in this save' % (
+                item_hash, '' if slot is None else ' in slot %08X' % slot))
+        if len(hits) > 1:
+            raise SaveDataError('item %08X appears in %d stacks; pass --item-slot SLOT' % (
+                item_hash, len(hits)))
+        _put_be64s(self.body, hits[0]['offset'], quantity)
+        return {'hash': item_hash, 'slot': hits[0]['slot'], 'quantity': quantity}
+
     # ---- honor (playerRPGData in Sxxx sections) -------------------------
     RPG_STRUCT = 0xB5D75947
     HONOR_FIELD = 0xA53CDE40
